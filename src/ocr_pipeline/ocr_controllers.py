@@ -11,12 +11,12 @@ class OCROrchestrator:
     """
     This class is responsible for turning on/off the vLLMs for Chandra and OLMOCR, setting up the ocr_tracker.json and running OCRManagers in parallel
     """
-    def __init__(self):
+    def __init__(self) -> None:
         self.ocr_manager = OCRManager()
 
 
 
-    def turn_on_vllms(self):
+    def turn_on_vllms(self) -> None:
         """
         This method is responsible for turning on the vLLMs for Chandra and OLMOCR.
 
@@ -26,7 +26,7 @@ class OCROrchestrator:
 
 
 
-    def turn_off_vllms(self):
+    def turn_off_vllms(self) -> None:
         """
         This method is responsible for turning off the vLLMs for Chandra and OLMOCR.
 
@@ -36,7 +36,7 @@ class OCROrchestrator:
 
 
 
-    def set_up_ocr_tracker(self):
+    def set_up_ocr_tracker(self) -> None:
         """
         This method is responsible for setting up the ocr_tracker.json.
 
@@ -75,7 +75,7 @@ class OCROrchestrator:
 
 
 
-    def run_ocr(self):
+    def run_ocr(self) -> None:
         """
         This method is responsible for running the OCRManager
 
@@ -99,7 +99,7 @@ class OCROrchestrator:
 
 
 
-    def parallel_run_ocr(self):
+    def parallel_run_ocr(self) -> None:
         """
         This method is responsible for running the OCRManagers in parallel.
 
@@ -141,14 +141,14 @@ It's task includes:
 """
 
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.ocr_tracker = OCRTracker()
 
 
 
 
 
-    def select_file_to_ocr(self):
+    def select_file_to_ocr(self) -> str:
         """
         This method is responsible for selecting a file from the to_ocr directory to be OCR'd.
 
@@ -165,7 +165,7 @@ It's task includes:
 
     
 
-    def check_update_ocr_tracker(self, file_to_ocr, is_ocr_d):
+    def check_update_ocr_tracker(self, file_to_ocr: str, is_ocr_d: str) -> None:
         """
         This method is responsible for checking if the file has been OCR'd and updating the ocr_tracker.json accordingly.
 
@@ -177,5 +177,19 @@ It's task includes:
 
         **TEST CRITERIA:**
         - Run test against mock OCR tracker present and confirm that the method updates the ocr_tracker.json accordingly
+        """
+        pass
+
+
+class OCRPipeline:
+    """
+    This class is responsible for running the OCRPipeline.
+    """
+    def __init__(self) -> None:
+        self.ocr_pipeline = OCRPipeline()
+
+    def run_pipeline(self, file_to_ocr: str) -> None:
+        """
+        This method is responsible for running the OCRPipeline.
         """
         pass
