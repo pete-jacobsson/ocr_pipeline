@@ -1,27 +1,78 @@
 # ocr-pipeline
 
-This project covers the OCR process with Chandra and OLMOCR
+Batch OCR of scanned files using two vLLM-served models: **Chandra** and **olmOCR**.
 
-The principle is that we send all jobs to Chandra and if they take to long, the Ppipeline stops and sends them to OLMOCR for faster resolution.
+## Workflow
 
-The project assumes that Chandra and OLM are available as vLLM.
+The pipeline runs in two passes. Chandra and olmOCR share GPU 0, so only one
+vLLM service runs at a time.
 
-The project relies on the following two classes:
-* OCROrchestrator: turns on/off vLLMs and run OCRManagers in parallel
-* OCRManager: responsible for tracking which files have been processed and sending them to the OCRPipe
-* OCRPipe: responsible for sending files to Chandra, allowing for x s. to complete, if not complete on time switch to OLM, when done send flag to OCROrchestrator that confirms the job has been done and informs of the method.
+### 1. Chandra pass
 
-The assumed data directory structure is:
-Data
-|
-|---to_ocr/
-|
-|---done_ocr/
-|
-|---ocr_tracker.json
+1. `OCROrchestrator` is started in **Chandra mode**.
+2. It turns on the Chandra vLLM (`chandra-vllm.service`, port 8001).
+3. It sets up `ocr_tracker.json` from the files in `to_ocr/` (see below).
+4. Managers pick files with `is_ocr_d = "No"` and `chandra_attempted = false`.
+5. When a manager first picks a file, it sets `chandra_attempted = true`.
+6. `chandra_time` (default 300 s) is a **per-file** limit. If Chandra has no
+   result for a file after that time, the attempt is skipped and the file stays
+   `is_ocr_d = "No"`. Chandra can get stuck on some files; olmOCR picks these
+   up in the next pass.
+7. When no files are left, or `max_time` is reached, the orchestrator turns off
+   the Chandra vLLM.
 
-ocr_tracker.json is set up by the OCROrchestrator and contains the following information
-* filename: inherited from the original file naming
-* is_ocr_d: "No", "In Progress", "Yes"
-* time confirmed: yyyymmdd_hhmmss (applied to "Done" only)
-* method: "chandra" or "olmocr"
+### 2. olmOCR pass
+
+1. `OCROrchestrator` is started in **olmOCR mode**.
+2. It turns on the olmOCR vLLM (`olmocr-vllm.service`, port 8000).
+3. Managers pick files with `is_ocr_d = "No"` **and** `chandra_attempted = true`.
+4. When no files are left, or `max_time` is reached, the orchestrator turns off
+   the olmOCR vLLM.
+
+## Components
+
+| Component | Role |
+|-----------|------|
+| `OCROrchestrator` | Takes the run mode (Chandra or olmOCR). Turns the matching vLLM on/off, sets up `ocr_tracker.json`, runs `OCRManager`s in parallel (`n_runners`, default 4) until no files are left or `max_time` is reached. |
+| `OCRManager` | Selects the next eligible file, marks it `"In Progress"` (and `chandra_attempted = true` in Chandra mode), sends it to `OCRPipeline`, then checks `done_ocr/` and updates the tracker. |
+| `OCRPipeline` | Runs OCR on a single file. |
+| `ocr_runner.py` | Entry point, run from the host terminal. |
+
+## `ocr_tracker.json`
+
+One record per file in `to_ocr/`:
+
+| Field | Values |
+|-------|--------|
+| `filename` | name of the file in `to_ocr/` |
+| `is_ocr_d` | `"No"`, `"In Progress"`, `"Yes"` |
+| `chandra_attempted` | `false`, `true` |
+| `time_confirmed` | `null` until OCR is confirmed, then `yyyymmdd_hhmmss` |
+| `method` | `null`, `"chandra"`, `"olmocr"` |
+
+A file counts as OCR'd if `done_ocr/` contains a directory with its name
+(Chandra output) or a matching `.md` file (olmOCR output).
+
+**Crash recovery:** when the orchestrator sets up an existing tracker, any
+file still marked `"In Progress"` (left over from a crash) is reset to `"No"`.
+
+## Time limits
+
+| Limit | Default | Applies to |
+|-------|---------|------------|
+| `chandra_time` | 300 s | Each file in the Chandra pass |
+| `max_time` | 7200 s | Each pass (Chandra and olmOCR). When reached, running managers finish their current file, but no new ones start. |
+
+## Data layout
+
+```
+<data_dir>/
+├── to_ocr/            # input scans (never modified)
+├── done_ocr/          # OCR outputs
+└── ocr_tracker.json
+```
+
+## vLLM control
+
+vLLM services run on the host under systemd and need `sudo`. Run
+`ocr_runner.py` from a host terminal, not from inside the dev container.
