@@ -1,5 +1,8 @@
 # OCR Pipeline: Project Rules
 
+## Baseline rules:
+- Unless asked explictly always provide short to the point answer. Minimize output.
+
 ## Environment
 - Python: 3.14.4
 - Run tests: pytest
