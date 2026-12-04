@@ -30,6 +30,3 @@ echo "==> 4. Installing Claude Code if missing"
 devcontainer exec --workspace-folder "$WS" bash -lc '
   command -v claude >/dev/null 2>&1 || curl -fsSL https://claude.ai/install.sh | bash
 '
-
-echo "==> 5. Starting Claude"
-devcontainer exec --workspace-folder "$WS" bash -lc "cd $CWS && claude"
