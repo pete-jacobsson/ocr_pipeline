@@ -1,11 +1,12 @@
 # OCR Pipeline: Project Rules
 
 ## Environment
-- Python: <version, e.g. 3.12>
-- Run tests: <command, e.g. pytest>
-- Lint: <command, e.g. ruff check .>
-- Type check: <command, e.g. mypy src/>
-- If a command above is still a placeholder, say so and ask me. Do not guess.
+- Python: 3.14.4
+- Run tests: pytest
+- Lint: ruff check .
+- Type check: mypy .
+- Activate the venv first: source .venv/bin/activate
+- If a command above is wrong or fails, say so and ask me. Do not guess.
 
 ## Specs and architecture
 - I write the architecture, signatures, type hints and docstrings. You write function bodies.
