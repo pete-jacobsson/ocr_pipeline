@@ -2,5 +2,12 @@
     "name": "ocr_pipeline",
     "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
     "workspaceFolder": "/workspaces/ocr_pipeline",
-    "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/ocr_pipeline,type=bind"
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/ocr_pipeline,type=bind",
+    "runArgs": ["--security-opt", "seccomp=unconfined"],
+    "mounts": [
+  "source=${localWorkspaceFolder}/.devcontainer,target=/workspaces/ocr_pipeline/.devcontainer,type=bind,readonly",
+  "source=${localWorkspaceFolder}/.claude,target=/workspaces/ocr_pipeline/.claude,type=bind,readonly",
+  "source=${localWorkspaceFolder}/.git/hooks,target=/workspaces/ocr_pipeline/.git/hooks,type=bind,readonly",
+  "source=${localWorkspaceFolder}/.git/config,target=/workspaces/ocr_pipeline/.git/config,type=bind,readonly"
+]
   }
