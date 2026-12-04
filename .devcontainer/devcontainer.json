@@ -1,0 +1,6 @@
+{
+    "name": "ocr_pipeline",
+    "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+    "workspaceFolder": "/workspaces/ocr_pipeline",
+    "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/ocr_pipeline,type=bind"
+  }
