@@ -1,0 +1,8 @@
+.env
+.env.*
+*.key
+secrets/
+data/
+outputs/
+__pycache__/
+.venv/
