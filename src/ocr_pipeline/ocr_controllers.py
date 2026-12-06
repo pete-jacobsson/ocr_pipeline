@@ -16,6 +16,10 @@ class OCROrchestrator:
     def turn_on_vllms(self) -> None:
         """
         This method is responsible for turning on the vLLMs for Chandra and OLMOCR.
+        *INPUT:* 
+        - model_name = "chandra" or "olmocr"
+
+        Model start is acknowledged in the terminal when the model is ready to accept files.
 
         **TEST CRITERIA:** None (manual check)
         """
@@ -23,6 +27,10 @@ class OCROrchestrator:
     def turn_off_vllms(self) -> None:
         """
         This method is responsible for turning off the vLLMs for Chandra and OLMOCR.
+        *INPUT:* 
+        - model_name = "chandra" or "olmocr"
+
+        Model shutdown is acknowledged in the terminal when the model has shut down.
 
         **TEST CRITERIA:** None (manual check)
         """

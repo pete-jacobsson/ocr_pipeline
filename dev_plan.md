@@ -1,0 +1,5 @@
+1. Implement model start up (OCROrchestrator().turn_on_vllms())
+2. Implement model wind-down (OCROrchestrator().turn_off_vllms())
+3. Implement set_up_ocr_tracker (OCROrchestrator().set_up_ocr_tracker())
+4. Implement OCRPipeline().run_pipeline_dev()
+5. Implement the four remaining method (the OCRManager class and the OCROrchestrator().run_ocr and .parallel_run_ocr)
