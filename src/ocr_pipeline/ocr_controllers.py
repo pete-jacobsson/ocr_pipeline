@@ -27,6 +27,7 @@ class OCROrchestrator:
         n_runners: int = 4,
         chandra_time: int = 300,
         max_time: int = 7200,
+        dev: bool = True,
     ) -> None:
         """
         Store the run configuration.
@@ -37,12 +38,16 @@ class OCROrchestrator:
         - n_runners = number of OCRManagers run in parallel
         - chandra_time = per-file limit (seconds) in the Chandra pass
         - max_time = per-pass limit (seconds)
+        - dev = True: run_ocr uses OCRPipeline.run_pipeline_dev (no real OCR);
+          False: the real Chandra/olmOCR pipelines. Default stays True until
+          dev_plan step 5.
         """
         self.data_dir = data_dir
         self.mode = mode
         self.n_runners = n_runners
         self.chandra_time = chandra_time
         self.max_time = max_time
+        self.dev = dev
 
     def turn_on_vllms(self) -> None:
         """
@@ -133,25 +138,28 @@ class OCROrchestrator:
         **INPUT:**
         - self.data_dir
         - self.mode = "chandra" or "olmocr"
+        - self.dev = True -> run_pipeline_dev, False -> real pipelines
         - self.chandra_time = 300 (300 seconds = 5 minutes) ## time at which the Chandra run is interrupted and we skip over to the next file.
 
-        Workflow (README: the manager selects the file, sends it to OCRPipeline, then
-        checks done_ocr and updates the tracker):
+        Workflow (run_ocr drives one manager cycle; see README):
         1. manager = OCRManager(self.data_dir, self.mode)
         2. file_to_ocr = manager.select_file_to_ocr()
-           (marks it "In Progress"; in Chandra mode also sets chandra_attempted = true)
-        3. pipeline = OCRPipeline(self.data_dir, self.mode), then by mode:
+           (marks it "In Progress"; in Chandra mode also sets chandra_attempted = true).
+           If it returns None (no eligible file left), return immediately.
+        3. pipeline = OCRPipeline(self.data_dir, self.mode), then:
+           - self.dev is True: pipeline.run_pipeline_dev(file_to_ocr)
            - Chandra: pipeline.run_chandra_pipeline(file_to_ocr, timeout=self.chandra_time)
            - olmOCR: pipeline.run_olmocr_pipeline(file_to_ocr)
              (uses the pipeline's own default timeout of 600 s; not set here)
-           - during development (dev_plan step 4-5): pipeline.run_pipeline_dev(file_to_ocr)
-        4. manager.check_update_ocr_tracker(file_to_ocr, ...) sets is_ocr_d to "Yes" or "No"
+        4. manager.check_update_ocr_tracker(file_to_ocr) sets is_ocr_d to "Yes" or "No"
            by checking done_ocr.
 
-        Failures: if the pipeline raises (TimeoutError on timeout, RuntimeError on a
-        non-zero CLI exit), step 4 still runs. Staging guarantees that there is no output
-        in done_ocr, so the file is set to "No". chandra_attempted stays true, so the
-        olmOCR pass picks the file up.
+        Failures: if the pipeline raises any Exception (e.g. TimeoutError on timeout,
+        RuntimeError on a non-zero CLI exit), the error is caught and logged with the
+        filename (logging module), and step 4 still runs. Staging guarantees that there is
+        no output in done_ocr, so the file is set to "No". chandra_attempted stays true,
+        so the olmOCR pass picks the file up. One bad file does not stop the batch.
+        KeyboardInterrupt (Ctrl+C) is not caught and stops the run.
 
         Timeout contract: the orchestrator owns the Chandra limit (self.chandra_time) and
         passes it down. The pipeline enforces it. The manager reacts to the result.
@@ -178,12 +186,17 @@ class OCROrchestrator:
 
         If hit the max_time, the method allows current batch to finish, but stops the process of starting up new OCRManagers.
         Order of each run (README):
-        1. turn_on_vllms (for self.mode)
-        2. set_up_ocr_tracker
-        3. crash_cleanup, before starting run_ocr in parallel
+        1. set_up_ocr_tracker (a duplicate-name ValueError stops the run before any
+           model start)
+        2. crash_cleanup
+        3. turn_on_vllms (for self.mode)
         4. run_ocr in parallel (self.n_runners at a time) until no eligible files remain
            or self.max_time is reached
         5. turn_off_vllms
+
+        Steps 4-5 are wrapped in try/finally: turn_off_vllms always runs once the vLLM
+        has been turned on, including after a crash or Ctrl+C, so the GPU is never left
+        occupied.
 
         **TEST CRITERIA:** None (manual check and confirm that the method passes)
         """
@@ -233,7 +246,7 @@ class OCRManager:
         self.data_dir = data_dir
         self.mode = mode
 
-    def select_file_to_ocr(self) -> str:
+    def select_file_to_ocr(self) -> str | None:
         """
         This method is responsible for selecting a file from the to_ocr directory to be OCR'd.
 
@@ -246,12 +259,15 @@ class OCRManager:
 
         It then returns the filename.
 
+        If no eligible file is left, it returns None and does not change the tracker.
+
         **TEST CRITERIA:**
         - Run test against mock OCR tracker present and confirm that the method selects the first file with a status of "No"
+        - Run test against mock OCR tracker with no eligible file and confirm that the method returns None
         """
         raise NotImplementedError
 
-    def check_update_ocr_tracker(self, file_to_ocr: str, is_ocr_d: str) -> None:
+    def check_update_ocr_tracker(self, file_to_ocr: str) -> None:
         """
         This method is responsible for checking if the file has been OCR'd and updating the ocr_tracker.json accordingly.
 

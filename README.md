@@ -10,8 +10,10 @@ vLLM service runs at a time.
 ### 1. Chandra pass
 
 1. `OCROrchestrator` is started in **Chandra mode**.
-2. It turns on the Chandra vLLM (`chandra-vllm.service`, port 8001).
-3. It sets up `ocr_tracker.json` from the files in `to_ocr/` (see below).
+2. It sets up `ocr_tracker.json` from the files in `to_ocr/` and runs crash
+   cleanup (see below). This happens before the model start, so a name clash
+   stops the run early.
+3. It turns on the Chandra vLLM (`chandra-vllm.service`, port 8001).
 4. Managers pick files with `is_ocr_d = "No"` and `chandra_attempted = false`.
 5. When a manager first picks a file, it sets `chandra_attempted = true`.
 6. `chandra_time` (default 300 s) is a **per-file** limit. If Chandra has no
@@ -24,7 +26,8 @@ vLLM service runs at a time.
 ### 2. olmOCR pass
 
 1. `OCROrchestrator` is started in **olmOCR mode**.
-2. It turns on the olmOCR vLLM (`olmocr-vllm.service`, port 8000).
+2. It sets up the existing tracker and runs crash cleanup, then turns on the
+   olmOCR vLLM (`olmocr-vllm.service`, port 8000).
 3. Managers pick files with `is_ocr_d = "No"` **and** `chandra_attempted = true`.
 4. When no files are left, or `max_time` is reached, the orchestrator turns off
    the olmOCR vLLM.
@@ -34,7 +37,7 @@ vLLM service runs at a time.
 | Component | Role |
 |-----------|------|
 | `OCROrchestrator` | Takes the run mode (Chandra or olmOCR). Turns the matching vLLM on/off, sets up `ocr_tracker.json`, runs `OCRManager`s in parallel (`n_runners`, default 4) until no files are left or `max_time` is reached. |
-| `OCRManager` | Selects the next eligible file, marks it `"In Progress"` (and `chandra_attempted = true` in Chandra mode), sends it to `OCRPipeline`, then checks `done_ocr/` and updates the tracker. |
+| `OCRManager` | Selects the next eligible file, marks it `"In Progress"` (and `chandra_attempted = true` in Chandra mode), and updates the tracker after checking `done_ocr/`. `OCROrchestrator.run_ocr` drives one manager cycle: select, send to `OCRPipeline`, check. |
 | `OCRPipeline` | Runs OCR on a single file. |
 | `ocr_runner.py` | Entry point, run from the host terminal. |
 
@@ -54,8 +57,14 @@ A file counts as OCR'd if `done_ocr/` contains a directory named after the file
 without its extension (Chandra output, e.g. `scan.pdf` → `done_ocr/scan/`) or a
 matching `.md` file (olmOCR output, e.g. `done_ocr/scan.md`).
 
-**Crash recovery:** when the orchestrator sets up an existing tracker, any
-file still marked `"In Progress"` (left over from a crash) is reset to `"No"`.
+**Crash recovery:** after setting up the tracker, the orchestrator compares it with
+`done_ocr/`:
+- a file whose output exists is marked `"Yes"`;
+- a file still marked `"In Progress"` with no output (left over from a crash) is reset
+  to `"No"`;
+- leftover `done_ocr/.staging_*` folders are deleted.
+
+The vLLM is always turned off at the end of a pass, even after a crash or Ctrl+C.
 
 ## Time limits
 

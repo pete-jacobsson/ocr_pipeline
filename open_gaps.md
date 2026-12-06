@@ -101,54 +101,28 @@ The run mode (Chandra or olmOCR) wasn't modelled.
 - The `run_ocr` / `parallel_run_ocr` docstrings still describe enforcement in prose.
   They don't contradict the pattern.
 
-## 5. `run_ocr` workflow vs code (PARTLY RESOLVED)
+## 5. `run_ocr` workflow vs code (CLOSED)
 
-**Done (docstrings):**
-- `run_ocr` now follows the README: one manager cycle per file. Select the file, run
-  the mode's pipeline, then check `done_ocr/` and update the tracker.
-- The pipeline call depends on the mode:
-  - Chandra: `run_chandra_pipeline(f, timeout=self.chandra_time)`
-  - olmOCR: `run_olmocr_pipeline(f)` (the 600 s default is owned by the pipeline)
-  - during development: `run_pipeline_dev(f)`
+- `run_ocr` follows the README's one-manager-cycle-per-file workflow and calls the
+  pipeline method for its mode. A dev flag selects `run_pipeline_dev`.
 - The invalid value `"Done"` and the non-existent `update_ocr_tracker` call are removed.
-- Failure path: the pipeline raises, `check_update_ocr_tracker` still runs, and because
-  staging leaves no output the file is set to `"No"`. `chandra_attempted` stays `true`.
-- "Flag" is defined as `run_ocr` returning.
+  "Flag" means `run_ocr` returning.
 - `check_update_ocr_tracker`: on `"Yes"` it sets `time_confirmed` and sets `method` from
-  the output type (same rule as `crash_cleanup`). On `"No"` it leaves both null.
-- `parallel_run_ocr`:
-  - The run order follows the README: turn on the vLLM, set up the tracker, run crash
-    cleanup, run the managers, turn off the vLLM.
-  - `self.mode` is listed as an input.
-  - Typo fixed: "turns of" → "turns off".
-
-**Questions:**
-1. `check_update_ocr_tracker(file_to_ocr, is_ocr_d)` keeps an `is_ocr_d` argument it
-   doesn't use, because the result comes from `done_ocr/`.
-   *Suggestion:* drop the argument, making the signature `(self, file_to_ocr: str) -> None`.
-2. What does `select_file_to_ocr() -> str` return when no eligible file is left?
-   *Suggestion:* change it to `-> str | None`, with `None` meaning no file left. The
-   manager loop in `parallel_run_ocr` can then stop cleanly. The other option, raising
-   `LookupError`, uses exceptions for normal control flow.
-3. How does `run_ocr` switch between `run_pipeline_dev` and the real pipelines?
-   *Suggestion:* add `dev: bool = False` to `OCROrchestrator.__init__`. It's explicit and
-   needs no code edits when switching. The other option is a temporary hard-coded call,
-   swapped after step 5.
-4. When the pipeline raises, does `run_ocr` swallow the exception or re-raise it?
-   *Suggestion:* catch `Exception`, log the file name and error, and return normally. One
-   bad file shouldn't stop the batch. Don't catch `KeyboardInterrupt`.
-5. The README puts the manager in charge of sending the file to `OCRPipeline`, but there
-   is no `OCRManager` method for "process one file", so `run_ocr` runs the steps.
-   *Suggestion:* keep it in `run_ocr`, which avoids a new public method. Change the
-   README `OCRManager` row to: "selects the next file, marks it, and updates the
-   tracker; `run_ocr` drives one manager cycle".
-6. Run order: the README turns on the vLLM before setting up the tracker. The vLLM can
-   take 2–60 minutes to start, and only then would the duplicate-name check stop the run.
-   *Suggestion:* set up the tracker and run crash cleanup first, then turn on the vLLM.
-   The docstring follows the README for now; the README needs a one-line change if you agree.
-7. Should `turn_off_vllms` also run when the run crashes or is interrupted (Ctrl+C)?
-   *Suggestion:* yes. Wrap steps 2–4 of `parallel_run_ocr` in `try/finally`, so a crash
-   never leaves the GPU occupied.
+  the output type. On `"No"` it leaves both null.
+- Decisions:
+  1. `check_update_ocr_tracker(self, file_to_ocr: str) -> None`: the `is_ocr_d` argument
+     is dropped.
+  2. `select_file_to_ocr() -> str | None`: `None` means no eligible file is left. Test
+     criterion added.
+  3. `OCROrchestrator.__init__(..., dev: bool = True)`: the default stays `True` until
+     dev_plan step 5. Note added to `dev_plan.md`.
+  4. `run_ocr` catches `Exception` from the pipeline, logs the file and the error, and
+     carries on. `KeyboardInterrupt` stops the run.
+  5. `run_ocr` drives the cycle. The README `OCRManager` row is updated.
+  6. Run order: set up the tracker, run crash cleanup, turn on the vLLM, run the
+     managers, turn off the vLLM. Updated in the README and the docstring.
+  7. `parallel_run_ocr` turns the vLLM off in `try/finally`. Also stated in the README.
+- README crash-recovery paragraph aligned with `crash_cleanup`.
 
 ## 6. `OCRManager` class docstring contradicts the orchestrator
 

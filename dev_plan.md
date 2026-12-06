@@ -3,3 +3,8 @@
 3. Implement set_up_ocr_tracker (OCROrchestrator().set_up_ocr_tracker())
 4. Implement OCRPipeline().run_pipeline_dev()
 5. Implement the four remaining method (the OCRManager class and the OCROrchestrator().run_ocr and .parallel_run_ocr)
+
+> **Note (dev flag):** `OCROrchestrator.__init__` has `dev: bool = True`, so `run_ocr` uses
+> `OCRPipeline.run_pipeline_dev` (no real OCR) through steps 1–4. At step 5, when everything
+> needs to be up and running, switch the default to `dev=False` so the real
+> `run_chandra_pipeline` / `run_olmocr_pipeline` are used.
