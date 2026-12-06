@@ -3,7 +3,7 @@
 Review of `dev_plan.md`, `README.md` and `src/ocr_pipeline/ocr_controllers.py`.
 README is the source of truth.
 
-## 1. Inputs missing from signatures (RESOLVED)
+## 1. Inputs missing from signatures (CLOSED)
 
 **Gap:** the docstrings listed `data_dir`, `model_name`, `n_runners`, `chandra_time`
 and `max_time` as INPUT, but no signature took them and no class had an `__init__`.
@@ -23,7 +23,7 @@ The run mode (Chandra or olmOCR) wasn't modelled.
 - Should `"chandra" | "olmocr"` become a named type alias? That would add a public name, so I didn't add one.
 - How do the managers share a tracker lock? See gap 10. It may need another `__init__` argument.
 
-## 2. Tracker schema vs README (RESOLVED)
+## 2. Tracker schema vs README (CLOSED)
 
 **Gap:** the `set_up_ocr_tracker` docstring left out `chandra_attempted`. It said
 `time confirmed` (README: `time_confirmed`) and used `NULL` instead of `null`.
@@ -37,13 +37,15 @@ The run mode (Chandra or olmOCR) wasn't modelled.
 
 **Left open:**
 - The file's JSON shape isn't specified. It could be a list of records or a dict keyed
-  by `filename`. The README doesn't say. Recommendation: a list of records, in
-  `to_ocr/` sorted order, so "first eligible file" is well defined.
+  by `filename`. The README doesn't say. **Closed:** approved as a JSON list of records,
+  sorted by filename. This is now in the `set_up_ocr_tracker` docstring.
 - A non-empty tracker is passed through unchanged. Files added to `to_ocr/` later are
   never added to it. Is that intended?
 - `run_ocr` still uses `is_ocr_d = "Done"`, which isn't a valid value. Left for gap 5.
 
-## 3. Crash recovery / `crash_cleanup` (CONFIRMED – PARTIAL MATCH, needs your decision)
+## 3. Crash recovery / `crash_cleanup` (CLOSED)
+
+**Closed:** the proposed wording below was approved and added to the `crash_cleanup` docstring.
 
 **README need:** when an existing tracker is set up, any file still marked
 `"In Progress"` is reset to `"No"`.

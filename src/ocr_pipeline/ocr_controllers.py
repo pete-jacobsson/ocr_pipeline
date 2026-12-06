@@ -82,6 +82,9 @@ class OCROrchestrator:
         * time_confirmed = null (null until OCR is confirmed, then yyyymmdd_hhmmss)
         * method = null (null | "chandra" | "olmocr")
 
+        The file is a JSON list of records, sorted by filename (this order defines
+        "first eligible file" in OCRManager.select_file_to_ocr).
+
 
         **TEST CRITERIA:**
         - Run test against mock OCR tracker present and confirm that the method passes
@@ -143,6 +146,16 @@ class OCROrchestrator:
         """
         This method is responsible for cleaning up the OCR pipeline in the event of a crash.
         It compares the tracker to the done_ocr directory and updates the tracker with the results.
+
+        For every record:
+        - If done_ocr contains its output (directory -> chandra, .md -> olmocr), set
+          is_ocr_d = "Yes", method accordingly, and time_confirmed = now if it was null.
+        - Otherwise, if is_ocr_d is "In Progress", reset it to "No".
+        - chandra_attempted is not changed.
+
+        **TEST CRITERIA:**
+        - Mock tracker with an "In Progress" record and no output: confirm it is reset to "No"
+        - Mock tracker with an "In Progress" record and output present: confirm it is set to "Yes"
         """
 
 
