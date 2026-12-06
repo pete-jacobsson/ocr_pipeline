@@ -7,6 +7,10 @@ The controllers are responsible for:
 - Returning the results
 """
 
+import os
+import shutil
+import signal
+import subprocess
 from pathlib import Path
 from typing import Literal
 
@@ -117,6 +121,12 @@ class OCROrchestrator:
         If OCRPipeline fails:
         - OCRManager().update_ocr_tracker(file_to_ocr, is_ocr_d = "No")
 
+        Timeout contract: the orchestrator owns the Chandra limit (self.chandra_time) and
+        passes it to OCRPipeline.run_chandra_pipeline(file_to_ocr, timeout=self.chandra_time).
+        The pipeline enforces it. If the pipeline raises TimeoutError, the manager sets
+        is_ocr_d = "No"; chandra_attempted stays true, so the olmOCR pass picks the file up.
+        The olmOCR per-file timeout is the pipeline's own default and is not set here.
+
         **TEST CRITERIA:** None (manual check and confirm that the method passes)
         """
 
@@ -152,6 +162,8 @@ class OCROrchestrator:
           is_ocr_d = "Yes", method accordingly, and time_confirmed = now if it was null.
         - Otherwise, if is_ocr_d is "In Progress", reset it to "No".
         - chandra_attempted is not changed.
+        - Leftover staging directories (done_ocr/.staging_*) from an interrupted pipeline
+          run are deleted.
 
         **TEST CRITERIA:**
         - Mock tracker with an "In Progress" record and no output: confirm it is reset to "No"
@@ -243,3 +255,74 @@ class OCRPipeline:
         *INPUT:* 
         - file_to_ocr = filename of the file to be OCR'd
         """
+
+    def run_chandra_pipeline(self, file_to_ocr: str, timeout: float | None) -> None:
+        """
+        This method is responsible for running the Chandra pipeline.
+
+        Runs the chandra CLI on to_ocr/<file_to_ocr>. Output is written to a staging
+        directory (done_ocr/.staging_<stem>) and renamed to done_ocr/<stem> only on
+        success. The rename is atomic, so done-detection and crash_cleanup never see
+        partial output. The staging directory is removed after a timeout or failure.
+
+        The CLI runs in its own process group (new session). On timeout the whole group
+        is killed (SIGTERM, then SIGKILL after a grace period), because chandra may start
+        child processes that would otherwise keep running.
+
+        *INPUT:*
+        - file_to_ocr = filename of the file in to_ocr
+        - timeout = per-file limit in seconds (passed down from OCROrchestrator.chandra_time);
+          None means no limit
+
+        *RAISES:*
+        - TimeoutError if the run exceeds timeout
+        - RuntimeError if the CLI exits with a non-zero code
+        """
+        src = self.data_dir / "to_ocr" / file_to_ocr
+        stem = Path(file_to_ocr).stem
+        stage = self.data_dir / "done_ocr" / f".staging_{stem}"
+        final = self.data_dir / "done_ocr" / stem
+        try:
+            _run_with_timeout(
+                ["chandra", str(src), str(stage), "--method", "vllm"], timeout
+            )
+            stage.rename(final)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+    def run_olmocr_pipeline(self, file_to_ocr: str, timeout: float | None = 600) -> None:
+        """
+        This method is responsible for running the olmOCR pipeline.
+
+        olmOCR is the fallback model for files Chandra could not handle, so it gets its
+        own per-file safety timeout. The default (600 s = 10 minutes) lives here, not in
+        the higher-level controllers.
+
+        Same staging, process-group and timeout rules as run_chandra_pipeline. The
+        output is done_ocr/<stem>.md.
+
+        *INPUT:*
+        - file_to_ocr = filename of the file in to_ocr
+        - timeout = per-file limit in seconds (default 600); None means no limit
+
+        *RAISES:*
+        - TimeoutError if the run exceeds timeout
+        - RuntimeError if the CLI exits with a non-zero code
+        """
+
+
+def _run_with_timeout(cmd: list[str], timeout: float | None) -> None:
+    """Run cmd in its own process group; kill the whole group on timeout."""
+    proc = subprocess.Popen(cmd, start_new_session=True)
+    try:
+        rc = proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        raise TimeoutError(f"{cmd[0]} exceeded {timeout}s") from None
+    if rc != 0:
+        raise RuntimeError(f"{cmd[0]} exited with code {rc}")

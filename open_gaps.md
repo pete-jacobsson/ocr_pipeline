@@ -77,12 +77,29 @@ The run mode (Chandra or olmOCR) wasn't modelled.
 
 ---
 
-## 4. `chandra_time` semantics (MOSTLY RESOLVED by your edit)
+## 4. `chandra_time` semantics and enforcement (CLOSED)
 
-- It is now per-file in both `run_ocr` and `parallel_run_ocr`, which matches the README.
-- Still open: who enforces it (the manager, or the pipeline via a subprocess timeout)?
-- Also open: what happens to the tracker when it fires? Presumably `"No"`, with
-  `chandra_attempted` staying `true`.
+- `chandra_time` is a per-file limit, which matches the README.
+- Pattern: the orchestrator decides the limit, the pipeline enforces it, and the manager reacts to the result.
+- `OCRPipeline` has two methods:
+  - `run_chandra_pipeline(file_to_ocr, timeout)`: the orchestrator passes `self.chandra_time`.
+  - `run_olmocr_pipeline(file_to_ocr, timeout=600)`: a safety timeout owned by the pipeline, not set by the higher-level controllers.
+- Timeout contract: the pipeline raises `TimeoutError`. The manager sets
+  `is_ocr_d = "No"`, and `chandra_attempted` stays `true`. Documented in `run_ocr`.
+- Partial output: the pipeline writes to `done_ocr/.staging_<stem>` and renames it on
+  success. Documented in `run_chandra_pipeline`.
+- Process groups: the whole group is killed on timeout. Documented in
+  `run_chandra_pipeline`. Implemented in `_run_with_timeout`.
+- Code added: the `run_chandra_pipeline` body and the private helper `_run_with_timeout`.
+- `run_olmocr_pipeline` has no body yet. It's blocked on gap 8 (where olmocr writes its `.md`).
+
+**Follow-ups:**
+- After a hard crash (e.g. SIGKILL of the runner), the `finally` block doesn't run and
+  `.staging_*` folders are left behind. **Closed:** `crash_cleanup` deletes them. Added to its docstring.
+- Name clash on rename: moved to gap 9.
+- Chandra output nesting: moved to gap 13.
+- The `run_ocr` / `parallel_run_ocr` docstrings still describe enforcement in prose.
+  They don't contradict the pattern.
 
 ## 5. `run_ocr` workflow vs code
 
@@ -120,6 +137,31 @@ It says the manager turns the vLLMs on and off and sets up the tracker. Those ar
 For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 `scan.md` or `scan.pdf.md`?
 
+**Name clashes (moved from gap 4):**
+- `run_chandra_pipeline` names its output after the filename without its extension.
+  `stage.rename(final)` fails if `done_ocr/<stem>` already exists.
+- Two causes:
+  - Two inputs share a stem (`scan.pdf` and `scan.png` both give `scan`). Worse, the
+    second file could wrongly count as done because the first one's output exists.
+  - A re-run when `done_ocr/<stem>` is already there.
+
+**Decision:**
+- `OCROrchestrator.set_up_ocr_tracker()` gets a private helper (e.g.
+  `_find_duplicate_names`) that scans `to_ocr/` for these clashes.
+- If it finds any, setup stops before any OCR runs and returns the list of duplicate
+  names for the user to fix (rename the source files).
+
+**Left open:**
+- How should "stop and return the list" surface? `set_up_ocr_tracker` returns `None`.
+  Options: raise `ValueError` with the list in the message (recommended; it needs a
+  Raises entry in the docstring), or change the return type to `list[str]`.
+- Should the check also run when a non-empty tracker already exists, i.e. on every
+  run, or only when a new tracker is created? Recommendation: every run, because new
+  files may have been added to `to_ocr/`.
+- Should outputs keep extension-less names (the check is then mandatory), or switch to
+  full filenames (clashes become impossible, and the check is a safety net)? This is
+  still the main gap 9 question.
+
 ## 10. Concurrency
 
 - Threads or processes for the parallel managers?
@@ -132,6 +174,37 @@ For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 - What timeout applies to the readiness probe on `/v1/models`? A first start can take up to 60 minutes.
 - Should `turn_on_vllms` stop the other service first? Both share GPU 0.
 - What should happen if the service fails to start, or never becomes ready?
+
+## 12. Does vLLM abort the request when the client is killed? (NEW, verify on host)
+
+- When the pipeline kills `chandra` or `olmocr` on timeout, the vLLM server may keep
+  generating for the abandoned request. The GPU would stay busy with work nobody is
+  waiting for, and every later file would be slower.
+- vLLM usually aborts a request when the client disconnects. This hasn't been checked
+  for these services or this vLLM version (ROCm vLLM 0.19.1).
+- How to check: start a long file, kill the CLI, then watch
+  `journalctl -u chandra-vllm.service -f` and the GPU load. A "request aborted" log line
+  or the load dropping confirms it.
+- If vLLM doesn't abort: lower `VLLM_MAX_NUM_SEQS`, or restart the service after
+  repeated timeouts.
+
+## 13. Chandra output folder nesting (NEW, verify on host)
+
+**Gap:** `run_chandra_pipeline` passes `done_ocr/.staging_<stem>` as Chandra's output
+folder. If `chandra <in> <out>` creates its own `<stem>/` folder inside `<out>`, the
+final result is `done_ocr/<stem>/<stem>/...`, one level deeper than intended.
+Done-detection still works (the top folder exists), so this is cosmetic. It still
+needs fixing for a clean layout.
+
+**Approved solution:**
+1. On the host, run Chandra on one file and see where it writes:
+   `chandra /path/to/scan.pdf /tmp/chandra_out --method vllm`, then look at what's
+   inside `/tmp/chandra_out`.
+2. Rename the right folder level in `run_chandra_pipeline`:
+   - Chandra writes straight into `<out>`: keep `stage.rename(final)` as it is.
+   - Chandra creates `<out>/<stem>/`: use `(stage / <stem>).rename(final)`, and the
+     `finally` block removes the empty `stage`.
+3. Record the observed layout in the `run_chandra_pipeline` docstring.
 
 ## Minor
 
