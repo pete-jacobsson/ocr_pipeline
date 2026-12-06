@@ -3,7 +3,7 @@
 
 Run on the host (not in the dev container), as your normal user, from the repo root:
 
-    python3 vllm_reference/check_vllm_start_stop.py
+    python3 check_vllm_start_stop.py
 
 Sequence, for each model (Chandra, then olmOCR):
   1. OCROrchestrator(mode).turn_on_vllms()
@@ -24,7 +24,15 @@ import time
 from pathlib import Path
 from typing import Literal, cast
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+# Find the repo's src/ by walking up from this file, so the script works wherever it
+# sits in the repo (root or vllm_reference/) without installing the package.
+_here = Path(__file__).resolve()
+_src = next(
+    (p / "src" for p in _here.parents if (p / "src" / "ocr_pipeline").is_dir()), None
+)
+if _src is None:
+    sys.exit(f"Cannot find src/ocr_pipeline above {_here}")
+sys.path.insert(0, str(_src))
 from ocr_pipeline.ocr_controllers import OCROrchestrator
 
 Mode = Literal["chandra", "olmocr"]
