@@ -50,8 +50,9 @@ One record per file in `to_ocr/`:
 | `time_confirmed` | `null` until OCR is confirmed, then `yyyymmdd_hhmmss` |
 | `method` | `null`, `"chandra"`, `"olmocr"` |
 
-A file counts as OCR'd if `done_ocr/` contains a directory with its name
-(Chandra output) or a matching `.md` file (olmOCR output).
+A file counts as OCR'd if `done_ocr/` contains a directory named after the file
+without its extension (Chandra output, e.g. `scan.pdf` → `done_ocr/scan/`) or a
+matching `.md` file (olmOCR output, e.g. `done_ocr/scan.md`).
 
 **Crash recovery:** when the orchestrator sets up an existing tracker, any
 file still marked `"In Progress"` (left over from a crash) is reset to `"No"`.
@@ -72,7 +73,19 @@ file still marked `"In Progress"` (left over from a crash) is reset to `"No"`.
 └── ocr_tracker.json
 ```
 
+**Input rule:** files are added to `to_ocr/` only once, before the first run. On the
+first run (no tracker yet, or an empty one), the orchestrator:
+
+1. checks `to_ocr/` for files whose names clash once the extension is removed
+   (e.g. `scan.pdf` and `scan.png`). If any are found, it stops and lists them. Rename
+   them and run again.
+2. if there are no clashes, makes `to_ocr/` and its files read-only.
+
 ## vLLM control
 
 vLLM services run on the host under systemd and need `sudo`. Run
 `ocr_runner.py` from a host terminal, not from inside the dev container.
+
+Run `ocr_runner.py` as your normal user, **not** under `sudo`. Only the `systemctl`
+calls use `sudo`. Root ignores file permissions, so running the whole runner as root
+would bypass the read-only lock on `to_ocr/`.

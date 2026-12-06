@@ -52,6 +52,9 @@ class OCROrchestrator:
 
         Model start is acknowledged in the terminal when the model is ready to accept files.
 
+        Privileges: the runner runs as the normal user (not under sudo). Only the systemctl
+        call is made with sudo, so the read-only lock on to_ocr stays effective.
+
         **TEST CRITERIA:** None (manual check)
         """
 
@@ -62,6 +65,9 @@ class OCROrchestrator:
         - self.mode = "chandra" or "olmocr"
 
         Model shutdown is acknowledged in the terminal when the model has shut down.
+
+        Privileges: the runner runs as the normal user (not under sudo). Only the systemctl
+        call is made with sudo, so the read-only lock on to_ocr stays effective.
 
         **TEST CRITERIA:** None (manual check)
         """
@@ -78,7 +84,18 @@ class OCROrchestrator:
 
         If it is empty, it deleted the empty file and proceeds
 
-        If it does not exist (or was empty), it creates a new ocr_tracker.json with one record
+        First run (tracker does not exist or was empty): before creating the tracker it
+        runs two private helpers. Usage rule: files are added to to_ocr only once, before
+        the first run.
+        1. Duplicate-name check (e.g. _find_duplicate_names): finds files in to_ocr whose
+           names clash once the extension is removed (e.g. scan.pdf and scan.png). If any
+           are found, it stops before creating the tracker and raises ValueError listing
+           them, so the user can rename the source files.
+        2. Lock input (e.g. _lock_to_ocr): if there are no clashes, it makes the to_ocr
+           directory and its files read-only, to prevent later additions or edits.
+        Neither check runs when a non-empty tracker already exists.
+
+        It then creates a new ocr_tracker.json with one record
         per file in the to_ocr directory, with the following fields (see README):
         * filename = name of the file in to_ocr
         * is_ocr_d = "No" ("No" | "In Progress" | "Yes")
@@ -94,6 +111,8 @@ class OCROrchestrator:
         - Run test against mock OCR tracker present and confirm that the method passes
         - Run test against mock empty OCR tracker and confirm that the method creates a new ocr_tracker.json with the correct fields
         - Run test against no OCR tracker present and confirm that the method creates a new ocr_tracker.json with the correct fields
+        - Run test against mock to_ocr containing scan.pdf and scan.png and confirm that ValueError is raised and no ocr_tracker.json is created
+        - Run test on first run and confirm that to_ocr and its files are read-only afterwards
 
         **INPUT:**
         - self.data_dir
@@ -101,31 +120,43 @@ class OCROrchestrator:
         **OUTPUT:**
         - ocr_tracker.json with the correct fields and populated with the filenames of the files in the to_ocr directory
 
+        **RAISES:**
+        - ValueError (first run only) if to_ocr contains files whose names clash once
+          the extension is removed; the message lists them
+
         """
 
     def run_ocr(self) -> None:
         """
-        This method is responsible for running the OCRManager
+        This method is responsible for running one OCRManager cycle on one file.
 
         **INPUT:**
         - self.data_dir
+        - self.mode = "chandra" or "olmocr"
         - self.chandra_time = 300 (300 seconds = 5 minutes) ## time at which the Chandra run is interrupted and we skip over to the next file.
 
-        The method starts a single OCRManager and waits for it to flag.
+        Workflow (README: the manager selects the file, sends it to OCRPipeline, then
+        checks done_ocr and updates the tracker):
+        1. manager = OCRManager(self.data_dir, self.mode)
+        2. file_to_ocr = manager.select_file_to_ocr()
+           (marks it "In Progress"; in Chandra mode also sets chandra_attempted = true)
+        3. pipeline = OCRPipeline(self.data_dir, self.mode), then by mode:
+           - Chandra: pipeline.run_chandra_pipeline(file_to_ocr, timeout=self.chandra_time)
+           - olmOCR: pipeline.run_olmocr_pipeline(file_to_ocr)
+             (uses the pipeline's own default timeout of 600 s; not set here)
+           - during development (dev_plan step 4-5): pipeline.run_pipeline_dev(file_to_ocr)
+        4. manager.check_update_ocr_tracker(file_to_ocr, ...) sets is_ocr_d to "Yes" or "No"
+           by checking done_ocr.
 
-        Workflow:
-        - file_to_ocr = OCRManager().select_file_to_ocr()
-        - OCRPipeline().run_pipeline(file_to_ocr)
-        - OCRManager().check_update_ocr_tracker(file_to_ocr, is_ocr_d = "Done")
-
-        If OCRPipeline fails:
-        - OCRManager().update_ocr_tracker(file_to_ocr, is_ocr_d = "No")
+        Failures: if the pipeline raises (TimeoutError on timeout, RuntimeError on a
+        non-zero CLI exit), step 4 still runs. Staging guarantees that there is no output
+        in done_ocr, so the file is set to "No". chandra_attempted stays true, so the
+        olmOCR pass picks the file up.
 
         Timeout contract: the orchestrator owns the Chandra limit (self.chandra_time) and
-        passes it to OCRPipeline.run_chandra_pipeline(file_to_ocr, timeout=self.chandra_time).
-        The pipeline enforces it. If the pipeline raises TimeoutError, the manager sets
-        is_ocr_d = "No"; chandra_attempted stays true, so the olmOCR pass picks the file up.
-        The olmOCR per-file timeout is the pipeline's own default and is not set here.
+        passes it down. The pipeline enforces it. The manager reacts to the result.
+
+        The "flag" that parallel_run_ocr waits for is this method returning.
 
         **TEST CRITERIA:** None (manual check and confirm that the method passes)
         """
@@ -138,16 +169,21 @@ class OCROrchestrator:
         - self.data_dir
         - self.n_runners = 4
         - self.chandra_time = 300 (300 seconds = 5 minutes) ## time at which the Chandra run is interrupted and we skip over to the next file.
-        - self.max_time = 7200 (7200 seconds = 2 hours) ## time at which the orchestrator stops the parallel runs and turns of vLLM
+        - self.max_time = 7200 (7200 seconds = 2 hours) ## time at which the orchestrator stops the parallel runs and turns off vLLM
+        - self.mode = "chandra" or "olmocr" (selects the vLLM and which files are eligible)
 
-        After each manager flag, the method checks if there are any remaining files to be OCR'd.
+        After each manager flag (a run_ocr call returning), the method checks if there are any remaining files to be OCR'd.
         If there are no remaining files, the method turns off the vLLMs and returns.
         If there are remaining files, the method continues to run the OCRManagers in parallel.
 
         If hit the max_time, the method allows current batch to finish, but stops the process of starting up new OCRManagers.
-        On the start of each run, 
-        1. the method needs to run set_up_ocr_tracker
-        2. the method needs to run the crash cleanup before starting the run_ocr in parallel.
+        Order of each run (README):
+        1. turn_on_vllms (for self.mode)
+        2. set_up_ocr_tracker
+        3. crash_cleanup, before starting run_ocr in parallel
+        4. run_ocr in parallel (self.n_runners at a time) until no eligible files remain
+           or self.max_time is reached
+        5. turn_off_vllms
 
         **TEST CRITERIA:** None (manual check and confirm that the method passes)
         """
@@ -158,7 +194,8 @@ class OCROrchestrator:
         It compares the tracker to the done_ocr directory and updates the tracker with the results.
 
         For every record:
-        - If done_ocr contains its output (directory -> chandra, .md -> olmocr), set
+        - If done_ocr contains its output, named after the file without its extension
+          (done_ocr/<stem>/ -> chandra, done_ocr/<stem>.md -> olmocr), set
           is_ocr_d = "Yes", method accordingly, and time_confirmed = now if it was null.
         - Otherwise, if is_ocr_d is "In Progress", reset it to "No".
         - chandra_attempted is not changed.
@@ -218,9 +255,11 @@ class OCRManager:
         """
         This method is responsible for checking if the file has been OCR'd and updating the ocr_tracker.json accordingly.
 
-        It checks whether the corresponding filename is present in the done_ocr (either as .md for OLMOCR outputs, or as a directory for Chandra outputs)
-        If yes, flips the flag to "Yes"
-        If no, flips the flag to "No"
+        It checks whether the corresponding output is present in the done_ocr, named after the file without its extension (either as <stem>.md for OLMOCR outputs, or as a <stem>/ directory for Chandra outputs)
+        If yes, flips the flag to "Yes", sets time_confirmed = now (yyyymmdd_hhmmss) and
+        method from the output type (<stem>/ -> "chandra", <stem>.md -> "olmocr").
+        If no, flips the flag to "No" and leaves time_confirmed and method as null.
+        chandra_attempted is not changed.
 
         It then updates the ocr_tracker.json with the results.
 

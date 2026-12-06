@@ -101,17 +101,54 @@ The run mode (Chandra or olmOCR) wasn't modelled.
 - The `run_ocr` / `parallel_run_ocr` docstrings still describe enforcement in prose.
   They don't contradict the pattern.
 
-## 5. `run_ocr` workflow vs code
+## 5. `run_ocr` workflow vs code (PARTLY RESOLVED)
 
-- It uses `is_ocr_d="Done"`, which isn't a valid value.
-- It calls `update_ocr_tracker`, which doesn't exist.
-- It calls `OCRPipeline().run_pipeline(...)`, but the method is now `run_pipeline_dev`.
-  There is no production `run_pipeline` signature.
-- `check_update_ocr_tracker(file_to_ocr, is_ocr_d)` takes `is_ocr_d`, but its
-  docstring says it works out Yes/No by looking in `done_ocr/`. Should the argument be removed?
-- `check_update_ocr_tracker` doesn't say who sets `time_confirmed` and `method`.
-- It doesn't say how a pipeline failure is detected (an exception?). `run_pipeline_dev` returns `None`.
-- "Waits for it to flag": the flag mechanism isn't defined.
+**Done (docstrings):**
+- `run_ocr` now follows the README: one manager cycle per file. Select the file, run
+  the mode's pipeline, then check `done_ocr/` and update the tracker.
+- The pipeline call depends on the mode:
+  - Chandra: `run_chandra_pipeline(f, timeout=self.chandra_time)`
+  - olmOCR: `run_olmocr_pipeline(f)` (the 600 s default is owned by the pipeline)
+  - during development: `run_pipeline_dev(f)`
+- The invalid value `"Done"` and the non-existent `update_ocr_tracker` call are removed.
+- Failure path: the pipeline raises, `check_update_ocr_tracker` still runs, and because
+  staging leaves no output the file is set to `"No"`. `chandra_attempted` stays `true`.
+- "Flag" is defined as `run_ocr` returning.
+- `check_update_ocr_tracker`: on `"Yes"` it sets `time_confirmed` and sets `method` from
+  the output type (same rule as `crash_cleanup`). On `"No"` it leaves both null.
+- `parallel_run_ocr`:
+  - The run order follows the README: turn on the vLLM, set up the tracker, run crash
+    cleanup, run the managers, turn off the vLLM.
+  - `self.mode` is listed as an input.
+  - Typo fixed: "turns of" → "turns off".
+
+**Questions:**
+1. `check_update_ocr_tracker(file_to_ocr, is_ocr_d)` keeps an `is_ocr_d` argument it
+   doesn't use, because the result comes from `done_ocr/`.
+   *Suggestion:* drop the argument, making the signature `(self, file_to_ocr: str) -> None`.
+2. What does `select_file_to_ocr() -> str` return when no eligible file is left?
+   *Suggestion:* change it to `-> str | None`, with `None` meaning no file left. The
+   manager loop in `parallel_run_ocr` can then stop cleanly. The other option, raising
+   `LookupError`, uses exceptions for normal control flow.
+3. How does `run_ocr` switch between `run_pipeline_dev` and the real pipelines?
+   *Suggestion:* add `dev: bool = False` to `OCROrchestrator.__init__`. It's explicit and
+   needs no code edits when switching. The other option is a temporary hard-coded call,
+   swapped after step 5.
+4. When the pipeline raises, does `run_ocr` swallow the exception or re-raise it?
+   *Suggestion:* catch `Exception`, log the file name and error, and return normally. One
+   bad file shouldn't stop the batch. Don't catch `KeyboardInterrupt`.
+5. The README puts the manager in charge of sending the file to `OCRPipeline`, but there
+   is no `OCRManager` method for "process one file", so `run_ocr` runs the steps.
+   *Suggestion:* keep it in `run_ocr`, which avoids a new public method. Change the
+   README `OCRManager` row to: "selects the next file, marks it, and updates the
+   tracker; `run_ocr` drives one manager cycle".
+6. Run order: the README turns on the vLLM before setting up the tracker. The vLLM can
+   take 2–60 minutes to start, and only then would the duplicate-name check stop the run.
+   *Suggestion:* set up the tracker and run crash cleanup first, then turn on the vLLM.
+   The docstring follows the README for now; the README needs a one-line change if you agree.
+7. Should `turn_off_vllms` also run when the run crashes or is interrupted (Ctrl+C)?
+   *Suggestion:* yes. Wrap steps 2–4 of `parallel_run_ocr` in `try/finally`, so a crash
+   never leaves the GPU occupied.
 
 ## 6. `OCRManager` class docstring contradicts the orchestrator
 
@@ -132,7 +169,7 @@ It says the manager turns the vLLMs on and off and sets up the tracker. Those ar
 - Are the inputs PDFs, images, or both?
 - The olmocr CLI writes to a workspace directory. How does its output get moved into `done_ocr/`?
 
-## 9. Done-detection naming
+## 9. Done-detection naming (CLOSED)
 
 For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 `scan.md` or `scan.pdf.md`?
@@ -145,22 +182,28 @@ For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
     second file could wrongly count as done because the first one's output exists.
   - A re-run when `done_ocr/<stem>` is already there.
 
-**Decision:**
-- `OCROrchestrator.set_up_ocr_tracker()` gets a private helper (e.g.
-  `_find_duplicate_names`) that scans `to_ocr/` for these clashes.
-- If it finds any, setup stops before any OCR runs and returns the list of duplicate
-  names for the user to fix (rename the source files).
+**Decision (added to the `set_up_ocr_tracker` docstring):**
+- Usage rule: files are added to `to_ocr/` only once, before the first run.
+- First run only (the tracker doesn't exist or was empty):
+  1. A private helper (e.g. `_find_duplicate_names`) checks `to_ocr/` for files whose
+     names clash once the extension is removed. If it finds any, setup stops before the
+     tracker is created and raises `ValueError` listing them. Raises entry added.
+  2. If there are no clashes, a private helper (e.g. `_lock_to_ocr`) makes `to_ocr/` and
+     its files read-only.
+- Neither runs when a non-empty tracker already exists.
 
-**Left open:**
-- How should "stop and return the list" surface? `set_up_ocr_tracker` returns `None`.
-  Options: raise `ValueError` with the list in the message (recommended; it needs a
-  Raises entry in the docstring), or change the return type to `list[str]`.
-- Should the check also run when a non-empty tracker already exists, i.e. on every
-  run, or only when a new tracker is created? Recommendation: every run, because new
-  files may have been added to `to_ocr/`.
-- Should outputs keep extension-less names (the check is then mandatory), or switch to
-  full filenames (clashes become impossible, and the check is a safety net)? This is
-  still the main gap 9 question.
+**Closed:**
+- Root bypass: the runner runs as the normal user, and only the `systemctl` calls use
+  `sudo`. Added to the `turn_on_vllms` / `turn_off_vllms` docstrings and the README.
+- Tests: two criteria added to `set_up_ocr_tracker` (a clash raises `ValueError` and no
+  tracker is created; after the first run `to_ocr/` is read-only).
+- README: the add-once rule, the clash check and the read-only lock are documented
+  under "Data layout".
+- Output naming: outputs use the filename without its extension
+  (`scan.pdf` → `done_ocr/scan/` or `done_ocr/scan.md`), so the duplicate-name check is
+  mandatory. Updated in the README, `check_update_ocr_tracker` and `crash_cleanup`.
+- File ownership: only one user ever touches the pipeline, so multi-user cases are out
+  of scope. A failing chmod just raises `PermissionError`, with no special handling.
 
 ## 10. Concurrency
 
@@ -170,6 +213,7 @@ For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 
 ## 11. vLLM control
 
+- Decided: the runner runs as the normal user, and only `systemctl` uses `sudo` (see gap 9).
 - How is `sudo` invoked from Python: passwordless sudoers, or an interactive prompt?
 - What timeout applies to the readiness probe on `/v1/models`? A first start can take up to 60 minutes.
 - Should `turn_on_vllms` stop the other service first? Both share GPU 0.
