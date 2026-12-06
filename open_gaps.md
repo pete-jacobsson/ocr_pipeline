@@ -139,11 +139,15 @@ vLLM control and tracker setup belong to the orchestrator.
 - "Flag" means the method returning normally.
 - `OCRPipeline.__init__`'s `mode` docstring now says it's only used by `run_pipeline_dev`.
 
-## 8. Production `OCRPipeline` unspecified (needed after dev_plan step 5)
+## 8. Production `OCRPipeline` (CLOSED)
 
-- Does it call the CLI (`chandra`, `olmocr`) or the HTTP API?
-- Are the inputs PDFs, images, or both?
-- The olmocr CLI writes to a workspace directory. How does its output get moved into `done_ocr/`?
+- The pipelines call the local command-line tools (`chandra`, `/opt/olmocr/bin/olmocr`)
+  against the local vLLM at `127.0.0.1`.
+- Inputs are always PNG/JPEG, and olmocr accepts them through `--pdfs`.
+- olmocr output: the staging folder is used as olmocr's workspace. The single `.md` it
+  produces, wherever it lands inside the workspace, is renamed to `done_ocr/<stem>.md`.
+  This means olmocr's internal folder layout doesn't need checking on the host.
+- The `run_olmocr_pipeline` body is now written.
 
 ## 9. Done-detection naming (CLOSED)
 
@@ -181,21 +185,35 @@ For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 - File ownership: only one user ever touches the pipeline, so multi-user cases are out
   of scope. A failing chmod just raises `PermissionError`, with no special handling.
 
-## 10. Concurrency
+## 10. Concurrency (CLOSED)
 
-- Threads or processes for the parallel managers?
-- Several managers will read and write `ocr_tracker.json` at once. They need a lock
-  and atomic writes (temp file, then rename).
+- Threads: `ThreadPoolExecutor(max_workers=n_runners)`. Described in the
+  `parallel_run_ocr` docstring.
+- One private lock for the module, `_TRACKER_LOCK`. It is held for every
+  read-modify-write of the tracker (`select_file_to_ocr`, `check_update_ocr_tracker`,
+  `crash_cleanup`).
+- Safe writes: `_write_tracker` writes a temp file, then calls `os.replace`.
+  `set_up_ocr_tracker` uses it too.
+- `max_time`: no new files after the deadline, and running ones finish. The overrun is
+  at most one per-file timeout.
 
-## 11. vLLM control
+## 11. vLLM control (CLOSED)
 
-- Decided: the runner runs as the normal user, and only `systemctl` uses `sudo` (see gap 9).
-- How is `sudo` invoked from Python: passwordless sudoers, or an interactive prompt?
-- What timeout applies to the readiness probe on `/v1/models`? A first start can take up to 60 minutes.
-- Should `turn_on_vllms` stop the other service first? Both share GPU 0.
-- What should happen if the service fails to start, or never becomes ready?
+- The runner runs as the normal user and calls `sudo -n systemctl ...`. It needs a
+  passwordless sudoers rule for exactly start/stop of the two services. Example in the README.
+- `turn_on_vllms`:
+  1. stop the other mode's service;
+  2. start this mode's service;
+  3. call `_wait_until_ready`, which checks `127.0.0.1:<port>/v1/models` every 10 s for
+     up to 3600 s and checks `systemctl is-active` on every poll.
+- `turn_off_vllms`: stop the service, then call `_wait_until_inactive`.
+- Failure: `RuntimeError`. The try/finally in `parallel_run_ocr` now covers the vLLM
+  start as well (steps 3–5).
+- Config lives in the private `_VLLM_CONFIG` (service, port and model name per mode).
+- Private helpers written: `_systemctl`, `_is_active`, `_wait_until_ready`,
+  `_wait_until_inactive`.
 
-## 12. Does vLLM abort the request when the client is killed? (NEW, verify on host)
+## 12. Does vLLM abort the request when the client is killed? (DEFERRED: host check is step 6 in `dev_plan.md`)
 
 - When the pipeline kills `chandra` or `olmocr` on timeout, the vLLM server may keep
   generating for the abandoned request. The GPU would stay busy with work nobody is
@@ -208,31 +226,23 @@ For `scan.pdf`, is the output `done_ocr/scan/` or `done_ocr/scan.pdf/`? Is it
 - If vLLM doesn't abort: lower `VLLM_MAX_NUM_SEQS`, or restart the service after
   repeated timeouts.
 
-## 13. Chandra output folder nesting (NEW, verify on host)
+## 13. Chandra output folder nesting (CLOSED)
 
-**Gap:** `run_chandra_pipeline` passes `done_ocr/.staging_<stem>` as Chandra's output
-folder. If `chandra <in> <out>` creates its own `<stem>/` folder inside `<out>`, the
-final result is `done_ocr/<stem>/<stem>/...`, one level deeper than intended.
-Done-detection still works (the top folder exists), so this is cosmetic. It still
-needs fixing for a clean layout.
-
-**Approved solution:**
-1. On the host, run Chandra on one file and see where it writes:
-   `chandra /path/to/scan.pdf /tmp/chandra_out --method vllm`, then look at what's
-   inside `/tmp/chandra_out`.
-2. Rename the right folder level in `run_chandra_pipeline`:
-   - Chandra writes straight into `<out>`: keep `stage.rename(final)` as it is.
-   - Chandra creates `<out>/<stem>/`: use `(stage / <stem>).rename(final)`, and the
-     `finally` block removes the empty `stage`.
-3. Record the observed layout in the `run_chandra_pipeline` docstring.
+- `run_chandra_pipeline` uses the same rglob approach as olmOCR. It finds the single
+  `.md` file Chandra produced anywhere in `done_ocr/.staging_<stem>/` and renames the
+  folder holding it to `done_ocr/<stem>/`. The result has no extra nesting level,
+  whatever layout Chandra uses.
+- It raises `RuntimeError` if there isn't exactly one `.md`. Docstring updated.
+- **Assumption (check with the first real run):** Chandra writes exactly one `.md` per
+  input image. If it writes none, every file fails and is left to olmOCR.
 
 ## Minor
 
-- `ocr_runner.py` (the entry point) doesn't exist yet.
+- `ocr_runner.py` (the entry point) doesn't exist yet. **Deferred** for now.
 - Hidden files in `to_ocr/`: **closed**. They are skipped (not tracked, not checked for
   duplicates). Added to the `set_up_ocr_tracker` docstring with a test criterion, and to
   the README.
-- Subdirectories in `to_ocr/`: not decided. Suggestion: skip them too.
+- Subdirectories in `to_ocr/`: **closed**. They are skipped, like hidden files.
 - `dev_plan.md` step 5 method count: **closed**. Step 5 now lists every remaining method,
   including `crash_cleanup` and the two real pipelines.
 - Typos: **closed** ("deletes", "Its tasks", "turns off").

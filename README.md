@@ -54,7 +54,7 @@ One record per file in `to_ocr/`:
 | `method` | `null`, `"chandra"`, `"olmocr"` |
 
 A file counts as OCR'd if `done_ocr/` contains a directory named after the file
-without its extension (Chandra output, e.g. `scan.pdf` → `done_ocr/scan/`) or a
+without its extension (Chandra output, e.g. `scan.png` → `done_ocr/scan/`) or a
 matching `.md` file (olmOCR output, e.g. `done_ocr/scan.md`).
 
 **Crash recovery:** after setting up the tracker, the orchestrator compares it with
@@ -71,6 +71,7 @@ The vLLM is always turned off at the end of a pass, even after a crash or Ctrl+C
 | Limit | Default | Applies to |
 |-------|---------|------------|
 | `chandra_time` | 300 s | Each file in the Chandra pass |
+| olmOCR per-file timeout | 600 s | Each file in the olmOCR pass (set in `OCRPipeline.run_olmocr_pipeline`, not in the orchestrator) |
 | `max_time` | 7200 s | Each pass (Chandra and olmOCR). When reached, running managers finish their current file, but no new ones start. |
 
 ## Data layout
@@ -83,11 +84,12 @@ The vLLM is always turned off at the end of a pass, even after a crash or Ctrl+C
 ```
 
 **Input rule:** files are added to `to_ocr/` only once, before the first run.
-Hidden files (names starting with `.`) are ignored. On the
+Inputs are PNG/JPEG images. Hidden files (names starting with `.`) and
+subdirectories are ignored. On the
 first run (no tracker yet, or an empty one), the orchestrator:
 
 1. checks `to_ocr/` for files whose names clash once the extension is removed
-   (e.g. `scan.pdf` and `scan.png`). If any are found, it stops and lists them. Rename
+   (e.g. `scan.png` and `scan.jpg`). If any are found, it stops and lists them. Rename
    them and run again.
 2. if there are no clashes, makes `to_ocr/` and its files read-only.
 
@@ -99,3 +101,16 @@ vLLM services run on the host under systemd and need `sudo`. Run
 Run `ocr_runner.py` as your normal user, **not** under `sudo`. Only the `systemctl`
 calls use `sudo`. Root ignores file permissions, so running the whole runner as root
 would bypass the read-only lock on `to_ocr/`.
+
+The runner calls `sudo -n` (non-interactive), so it needs a passwordless sudoers rule
+for exactly these commands (check the `systemctl` path with `which systemctl`):
+
+```
+<user> ALL=(root) NOPASSWD: /usr/bin/systemctl start chandra-vllm.service, \
+    /usr/bin/systemctl stop chandra-vllm.service, \
+    /usr/bin/systemctl start olmocr-vllm.service, \
+    /usr/bin/systemctl stop olmocr-vllm.service
+```
+
+Add it with `sudo visudo -f /etc/sudoers.d/ocr-pipeline`. The vLLMs run on the same
+machine as the runner, so all API calls go to `127.0.0.1`.
