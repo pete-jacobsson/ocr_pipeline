@@ -206,6 +206,56 @@ class OCROrchestrator:
           the extension is removed; the message lists them
 
         """
+        tracker = self.data_dir / "ocr_tracker.json"
+        if tracker.exists():
+            if tracker.read_text().strip():
+                return
+            tracker.unlink()
+
+        filenames = self._list_input_files()
+        duplicates = self._find_duplicate_names(filenames)
+        if duplicates:
+            raise ValueError(
+                "to_ocr contains files whose names clash once the extension is "
+                f"removed; rename them and run again: {', '.join(duplicates)}"
+            )
+        self._lock_to_ocr(filenames)
+
+        records: list[_TrackerRecord] = [
+            {
+                "filename": name,
+                "is_ocr_d": "No",
+                "chandra_attempted": False,
+                "time_confirmed": None,
+                "method": None,
+            }
+            for name in filenames
+        ]
+        with _TRACKER_LOCK:
+            _write_tracker(tracker, records)
+
+    def _list_input_files(self) -> list[str]:
+        """Sorted names of the regular, non-hidden files in to_ocr."""
+        to_ocr = self.data_dir / "to_ocr"
+        return sorted(
+            p.name for p in to_ocr.iterdir() if p.is_file() and not p.name.startswith(".")
+        )
+
+    def _find_duplicate_names(self, filenames: list[str]) -> list[str]:
+        """Sorted filenames whose stem (name without extension) is shared with another."""
+        by_stem: dict[str, list[str]] = {}
+        for name in filenames:
+            by_stem.setdefault(Path(name).stem, []).append(name)
+        return sorted(n for names in by_stem.values() if len(names) > 1 for n in names)
+
+    def _lock_to_ocr(self, filenames: list[str]) -> None:
+        """Remove write permission from the given to_ocr files and the directory."""
+        to_ocr = self.data_dir / "to_ocr"
+        for name in filenames:
+            path = to_ocr / name
+            path.chmod(path.stat().st_mode & ~0o222)
+        to_ocr.chmod(to_ocr.stat().st_mode & ~0o222)
+
 
     def run_ocr(self) -> None:
         """
