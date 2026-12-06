@@ -7,17 +7,44 @@ The controllers are responsible for:
 - Returning the results
 """
 
+from pathlib import Path
+from typing import Literal
+
 
 class OCROrchestrator:
     """
     This class is responsible for turning on/off the vLLMs for Chandra and OLMOCR, setting up the ocr_tracker.json and running OCRManagers in parallel
     """
 
+    def __init__(
+        self,
+        data_dir: Path,
+        mode: Literal["chandra", "olmocr"],
+        n_runners: int = 4,
+        chandra_time: int = 300,
+        max_time: int = 7200,
+    ) -> None:
+        """
+        Store the run configuration.
+
+        *INPUT:*
+        - data_dir = directory containing to_ocr/, done_ocr/ and ocr_tracker.json
+        - mode = "chandra" or "olmocr" (the pass to run; selects the vLLM to control)
+        - n_runners = number of OCRManagers run in parallel
+        - chandra_time = per-file limit (seconds) in the Chandra pass
+        - max_time = per-pass limit (seconds)
+        """
+        self.data_dir = data_dir
+        self.mode = mode
+        self.n_runners = n_runners
+        self.chandra_time = chandra_time
+        self.max_time = max_time
+
     def turn_on_vllms(self) -> None:
         """
         This method is responsible for turning on the vLLMs for Chandra and OLMOCR.
-        *INPUT:* 
-        - model_name = "chandra" or "olmocr"
+        *INPUT:*
+        - self.mode = "chandra" or "olmocr"
 
         Model start is acknowledged in the terminal when the model is ready to accept files.
 
@@ -27,8 +54,8 @@ class OCROrchestrator:
     def turn_off_vllms(self) -> None:
         """
         This method is responsible for turning off the vLLMs for Chandra and OLMOCR.
-        *INPUT:* 
-        - model_name = "chandra" or "olmocr"
+        *INPUT:*
+        - self.mode = "chandra" or "olmocr"
 
         Model shutdown is acknowledged in the terminal when the model has shut down.
 
@@ -47,15 +74,13 @@ class OCROrchestrator:
 
         If it is empty, it deleted the empty file and proceeds
 
-        If it does not exist (or was empty), it creates a new ocr_tracker.json with the following fields:
-        * filename
-        * is_ocr_d
-        * time confirmed
-        * method
-
-        Then it populates the ocr_tracker.json with the filenames of the files in the to_ocr directory.
-        Then it sets all the is_ocr_d to "No"
-        Then it leaves the time confirmed and method fields as NULL
+        If it does not exist (or was empty), it creates a new ocr_tracker.json with one record
+        per file in the to_ocr directory, with the following fields (see README):
+        * filename = name of the file in to_ocr
+        * is_ocr_d = "No" ("No" | "In Progress" | "Yes")
+        * chandra_attempted = false (false | true)
+        * time_confirmed = null (null until OCR is confirmed, then yyyymmdd_hhmmss)
+        * method = null (null | "chandra" | "olmocr")
 
 
         **TEST CRITERIA:**
@@ -64,7 +89,7 @@ class OCROrchestrator:
         - Run test against no OCR tracker present and confirm that the method creates a new ocr_tracker.json with the correct fields
 
         **INPUT:**
-        - data_dir
+        - self.data_dir
 
         **OUTPUT:**
         - ocr_tracker.json with the correct fields and populated with the filenames of the files in the to_ocr directory
@@ -76,8 +101,8 @@ class OCROrchestrator:
         This method is responsible for running the OCRManager
 
         **INPUT:**
-        - data_dir
-        - chandra_time = 300 (300 seconds = 5 minutes) ## time at which the orchestrator stops the chandra OCRManager and turns of vLLM
+        - self.data_dir
+        - self.chandra_time = 300 (300 seconds = 5 minutes) ## time at which the Chandra run is interrupted and we skip over to the next file.
 
         The method starts a single OCRManager and waits for it to flag.
 
@@ -97,19 +122,27 @@ class OCROrchestrator:
         This method is responsible for running the OCRManagers in parallel.
 
         **INPUT:**
-        - data_dir
-        - n_runners = 4
-        - chandra_time = 300 (300 seconds = 5 minutes) ## time at which the orchestrator stops the chandra OCRManager and turns of vLLM
-        - max_time = 7200 (7200 seconds = 2 hours) ## time at which the orchestrator stops the parallel runs and turns of vLLM
+        - self.data_dir
+        - self.n_runners = 4
+        - self.chandra_time = 300 (300 seconds = 5 minutes) ## time at which the Chandra run is interrupted and we skip over to the next file.
+        - self.max_time = 7200 (7200 seconds = 2 hours) ## time at which the orchestrator stops the parallel runs and turns of vLLM
 
         After each manager flag, the method checks if there are any remaining files to be OCR'd.
         If there are no remaining files, the method turns off the vLLMs and returns.
         If there are remaining files, the method continues to run the OCRManagers in parallel.
 
         If hit the max_time, the method allows current batch to finish, but stops the process of starting up new OCRManagers.
-
+        On the start of each run, 
+        1. the method needs to run set_up_ocr_tracker
+        2. the method needs to run the crash cleanup before starting the run_ocr in parallel.
 
         **TEST CRITERIA:** None (manual check and confirm that the method passes)
+        """
+
+    def crash_cleanup(self) -> None:
+        """
+        This method is responsible for cleaning up the OCR pipeline in the event of a crash.
+        It compares the tracker to the done_ocr directory and updates the tracker with the results.
         """
 
 
@@ -127,13 +160,27 @@ class OCRManager:
 
     """
 
+    def __init__(self, data_dir: Path, mode: Literal["chandra", "olmocr"]) -> None:
+        """
+        Store the run configuration.
+
+        *INPUT:*
+        - data_dir = directory containing to_ocr/, done_ocr/ and ocr_tracker.json
+        - mode = "chandra" or "olmocr" (decides which files are eligible)
+        """
+        self.data_dir = data_dir
+        self.mode = mode
+
     def select_file_to_ocr(self) -> str:
         """
         This method is responsible for selecting a file from the to_ocr directory to be OCR'd.
 
-        It looks at the ocr_tracker.json and selects the first file with a status of "No".
+        It looks at the ocr_tracker.json and selects the first eligible file:
+        - Chandra mode: is_ocr_d = "No" and chandra_attempted = false
+        - olmOCR mode: is_ocr_d = "No" and chandra_attempted = true
 
-        It then changes the status in the ocr_tracker.json to "In Progress".
+        It then changes is_ocr_d in the ocr_tracker.json to "In Progress"
+        (and, in Chandra mode, sets chandra_attempted = true).
 
         It then returns the filename.
 
@@ -162,7 +209,24 @@ class OCRPipeline:
     This class is responsible for running the OCRPipeline.
     """
 
-    def run_pipeline(self, file_to_ocr: str) -> None:
+    def __init__(self, data_dir: Path, mode: Literal["chandra", "olmocr"]) -> None:
+        """
+        Store the run configuration.
+
+        *INPUT:*
+        - data_dir = directory containing to_ocr/ and done_ocr/
+        - mode = "chandra" or "olmocr" (model to run the file through)
+        """
+        self.data_dir = data_dir
+        self.mode = mode
+
+    def run_pipeline_dev(self, file_to_ocr: str) -> None:
         """
         This method is responsible for running the OCRPipeline.
+        It takes on a file, copies it to the done_ocr directory and sends the flag to the OCRManager.
+
+        The method does not actually run OCRs: the goal is to ensure that the remainder of the pipeline runs before implementing
+
+        *INPUT:* 
+        - file_to_ocr = filename of the file to be OCR'd
         """
