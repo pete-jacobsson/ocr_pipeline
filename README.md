@@ -82,7 +82,8 @@ The vLLM is always turned off at the end of a pass, even after a crash or Ctrl+C
 └── ocr_tracker.json
 ```
 
-**Input rule:** files are added to `to_ocr/` only once, before the first run. On the
+**Input rule:** files are added to `to_ocr/` only once, before the first run.
+Hidden files (names starting with `.`) are ignored. On the
 first run (no tracker yet, or an empty one), the orchestrator:
 
 1. checks `to_ocr/` for files whose names clash once the extension is removed

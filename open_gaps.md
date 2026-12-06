@@ -124,18 +124,20 @@ The run mode (Chandra or olmOCR) wasn't modelled.
   7. `parallel_run_ocr` turns the vLLM off in `try/finally`. Also stated in the README.
 - README crash-recovery paragraph aligned with `crash_cleanup`.
 
-## 6. `OCRManager` class docstring contradicts the orchestrator
+## 6. `OCRManager` class docstring contradicts the orchestrator (CLOSED)
 
-It says the manager turns the vLLMs on and off and sets up the tracker. Those are
-`OCROrchestrator` jobs.
+The class docstring now lists only the manager's jobs: select and mark the file, check
+`done_ocr/`, update the tracker. It notes that `run_ocr` drives the cycle and that
+vLLM control and tracker setup belong to the orchestrator.
 
-## 7. `run_pipeline_dev` output doesn't satisfy done-detection
+## 7. `run_pipeline_dev` output doesn't satisfy done-detection (CLOSED)
 
-- It copies the file into `done_ocr/`. Done-detection looks for a directory or a
-  `.md` file, so a copied `scan.pdf` would never count as OCR'd.
-- Suggestion: create `done_ocr/<stem>/` (in Chandra mode) or write `done_ocr/<stem>.md`
-  (in olmOCR mode).
-- "Sends the flag to the OCRManager": the mechanism is undefined. A return value?
+- `run_pipeline_dev` now writes a placeholder that done-detection recognises:
+  - Chandra mode: the file is copied into `done_ocr/<stem>/`.
+  - olmOCR mode: a placeholder `done_ocr/<stem>.md` is written.
+- It writes through the staging folder, the same as the real pipelines.
+- "Flag" means the method returning normally.
+- `OCRPipeline.__init__`'s `mode` docstring now says it's only used by `run_pipeline_dev`.
 
 ## 8. Production `OCRPipeline` unspecified (needed after dev_plan step 5)
 
@@ -227,6 +229,14 @@ needs fixing for a clean layout.
 ## Minor
 
 - `ocr_runner.py` (the entry point) doesn't exist yet.
-- Files in `to_ocr/` aren't filtered. Should hidden files and subdirectories be skipped?
-- `dev_plan.md` step 5 says "four remaining methods". `crash_cleanup` makes it five.
-- Typos: "deleted" → "deletes", "turns of" → "turns off", "It's task" → "Its tasks".
+- Hidden files in `to_ocr/`: **closed**. They are skipped (not tracked, not checked for
+  duplicates). Added to the `set_up_ocr_tracker` docstring with a test criterion, and to
+  the README.
+- Subdirectories in `to_ocr/`: not decided. Suggestion: skip them too.
+- `dev_plan.md` step 5 method count: **closed**. Step 5 now lists every remaining method,
+  including `crash_cleanup` and the two real pipelines.
+- Typos: **closed** ("deletes", "Its tasks", "turns off").
+- Drift fixed alongside these:
+  - `turn_on_vllms`, `turn_off_vllms` and `parallel_run_ocr` now refer to the single vLLM
+    of the current pass, not "the vLLMs".
+  - The module docstring no longer says "Returning the results".

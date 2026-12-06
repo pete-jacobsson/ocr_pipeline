@@ -1,10 +1,10 @@
 """This file contains the controllers for the OCR pipeline.
 
 The controllers are responsible for:
+- Turning the vLLM for the current pass (Chandra or olmOCR) on and off
 - Sending files to Chandra
 - Sending files to OLMOCR
-- Tracking the status of the files
-- Returning the results
+- Tracking the status of the files in ocr_tracker.json
 """
 
 import os
@@ -51,7 +51,8 @@ class OCROrchestrator:
 
     def turn_on_vllms(self) -> None:
         """
-        This method is responsible for turning on the vLLMs for Chandra and OLMOCR.
+        This method is responsible for turning on the vLLM for the current pass
+        (Chandra or olmOCR, selected by self.mode).
         *INPUT:*
         - self.mode = "chandra" or "olmocr"
 
@@ -65,7 +66,8 @@ class OCROrchestrator:
 
     def turn_off_vllms(self) -> None:
         """
-        This method is responsible for turning off the vLLMs for Chandra and OLMOCR.
+        This method is responsible for turning off the vLLM for the current pass
+        (Chandra or olmOCR, selected by self.mode).
         *INPUT:*
         - self.mode = "chandra" or "olmocr"
 
@@ -87,7 +89,10 @@ class OCROrchestrator:
 
         If it is not empty, it passes.
 
-        If it is empty, it deleted the empty file and proceeds
+        If it is empty, it deletes the empty file and proceeds
+
+        Hidden files in to_ocr (names starting with ".") are skipped everywhere: they are
+        not tracked and not included in the duplicate-name check.
 
         First run (tracker does not exist or was empty): before creating the tracker it
         runs two private helpers. Usage rule: files are added to to_ocr only once, before
@@ -118,6 +123,7 @@ class OCROrchestrator:
         - Run test against no OCR tracker present and confirm that the method creates a new ocr_tracker.json with the correct fields
         - Run test against mock to_ocr containing scan.pdf and scan.png and confirm that ValueError is raised and no ocr_tracker.json is created
         - Run test on first run and confirm that to_ocr and its files are read-only afterwards
+        - Run test against mock to_ocr containing a hidden file (e.g. .DS_Store) and confirm that it is not in ocr_tracker.json
 
         **INPUT:**
         - self.data_dir
@@ -181,7 +187,7 @@ class OCROrchestrator:
         - self.mode = "chandra" or "olmocr" (selects the vLLM and which files are eligible)
 
         After each manager flag (a run_ocr call returning), the method checks if there are any remaining files to be OCR'd.
-        If there are no remaining files, the method turns off the vLLMs and returns.
+        If there are no remaining files, the method turns off the vLLM and returns.
         If there are remaining files, the method continues to run the OCRManagers in parallel.
 
         If hit the max_time, the method allows current batch to finish, but stops the process of starting up new OCRManagers.
@@ -223,15 +229,16 @@ class OCROrchestrator:
 
 class OCRManager:
     """
-    This class is responsible for tracking the status of the files and sending them to the OCRPipe.
+    This class is responsible for tracking the status of the files in ocr_tracker.json.
 
-    It's task includes:
-    * Turning on the vLLMs for Chandra and OLMOCR
-    * Setting up and updating the ocr_tracker.json
-    * Sending files to OCRPipe and changing file status in the tracker to "In Progress"
-    * Confirming that the files have been processed by either Chandra or OLMOCR on receipt of flag
+    Its tasks include:
+    * Selecting the next eligible file and marking it "In Progress"
+      (and chandra_attempted = true in Chandra mode)
+    * Confirming, by checking done_ocr, whether a file has been processed by Chandra or OLMOCR
     * Updating the ocr_tracker.json with the results
-    * turning off the vLLMs when done
+
+    OCROrchestrator.run_ocr drives one manager cycle (select, send to OCRPipeline, check).
+    Turning the vLLM on/off and setting up the tracker are OCROrchestrator jobs.
 
     """
 
@@ -295,7 +302,9 @@ class OCRPipeline:
 
         *INPUT:*
         - data_dir = directory containing to_ocr/ and done_ocr/
-        - mode = "chandra" or "olmocr" (model to run the file through)
+        - mode = "chandra" or "olmocr" (used by run_pipeline_dev to choose the output
+          shape; the real pipelines are the mode-specific methods run_chandra_pipeline
+          and run_olmocr_pipeline)
         """
         self.data_dir = data_dir
         self.mode = mode
@@ -303,7 +312,13 @@ class OCRPipeline:
     def run_pipeline_dev(self, file_to_ocr: str) -> None:
         """
         This method is responsible for running the OCRPipeline.
-        It takes on a file, copies it to the done_ocr directory and sends the flag to the OCRManager.
+        It takes on a file and creates a placeholder output in done_ocr that satisfies
+        done-detection (named after the file without its extension):
+        - Chandra mode: copies the file into done_ocr/<stem>/
+        - olmOCR mode: writes a placeholder done_ocr/<stem>.md
+        The output is written to done_ocr/.staging_<stem> first and renamed on success,
+        the same as the real pipelines. Returning normally is the flag that the file is
+        done; the caller then checks done_ocr.
 
         The method does not actually run OCRs: the goal is to ensure that the remainder of the pipeline runs before implementing
 
