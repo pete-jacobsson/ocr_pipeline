@@ -77,8 +77,9 @@ class OCROrchestrator:
         - self.mode = "chandra" or "olmocr"
 
         Steps (service, port and model name come from _VLLM_CONFIG):
-        1. Stop the other mode's service first (both share GPU 0). Stopping an
-           already-stopped service is harmless.
+        1. Stop the other mode's service first (both share GPU 0) and wait until it is
+           inactive (_wait_until_inactive), so its GPU memory is free before the new
+           model loads. Stopping an already-stopped service is harmless.
         2. Start this mode's service: _systemctl("start", service).
         3. Wait until ready (_wait_until_ready): poll http://127.0.0.1:<port>/v1/models
            every 10 s until the served model name appears, for up to 3600 s (covers a
@@ -100,6 +101,22 @@ class OCROrchestrator:
 
         **TEST CRITERIA:** None (manual check)
         """
+        service, port, model = _VLLM_CONFIG[self.mode]
+        other = "olmocr" if self.mode == "chandra" else "chandra"
+        other_service = _VLLM_CONFIG[other][0]
+
+        print(f"Stopping {other_service} first (shares GPU 0)...", flush=True)
+        _systemctl("stop", other_service)
+        _wait_until_inactive(other_service)
+
+        print(f"Starting {service}...", flush=True)
+        _systemctl("start", service)
+        print(
+            f"Waiting for model '{model}' on 127.0.0.1:{port} (up to 3600 s)...",
+            flush=True,
+        )
+        _wait_until_ready(service, port, model)
+        print(f"{service} is ready: model '{model}' on 127.0.0.1:{port}.", flush=True)
 
     def turn_off_vllms(self) -> None:
         """
@@ -123,6 +140,11 @@ class OCROrchestrator:
 
         **TEST CRITERIA:** None (manual check)
         """
+        service = _VLLM_CONFIG[self.mode][0]
+        print(f"Stopping {service}...", flush=True)
+        _systemctl("stop", service)
+        _wait_until_inactive(service)
+        print(f"{service} has shut down.", flush=True)
 
     def set_up_ocr_tracker(self) -> None:
         """
