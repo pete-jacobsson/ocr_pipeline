@@ -102,15 +102,17 @@ Run `ocr_runner.py` as your normal user, **not** under `sudo`. Only the `systemc
 calls use `sudo`. Root ignores file permissions, so running the whole runner as root
 would bypass the read-only lock on `to_ocr/`.
 
-The runner calls `sudo -n` (non-interactive), so it needs a passwordless sudoers rule
-for exactly these commands (check the `systemctl` path with `which systemctl`):
+The runner calls `sudo -n` (non-interactive), so the user who runs it needs
+passwordless sudo for exactly `systemctl start|stop` of `chandra-vllm.service` and
+`olmocr-vllm.service`, and nothing else. Set this up once on the host, outside the
+pipeline:
 
-```
-<user> ALL=(root) NOPASSWD: /usr/bin/systemctl start chandra-vllm.service, \
-    /usr/bin/systemctl stop chandra-vllm.service, \
-    /usr/bin/systemctl start olmocr-vllm.service, \
-    /usr/bin/systemctl stop olmocr-vllm.service
+```bash
+cd vllm_reference
+./install_ocr_sudoers.sh --check            # preview the rule and check its syntax (no root, writes nothing)
+sudo ./install_ocr_sudoers.sh               # install /etc/sudoers.d/ocr-pipeline for the calling user
+sudo -k && sudo -n systemctl stop olmocr-vllm.service   # test without cached sudo credentials
+sudo ./install_ocr_sudoers.sh --uninstall   # remove the rule
 ```
 
-Add it with `sudo visudo -f /etc/sudoers.d/ocr-pipeline`. The vLLMs run on the same
-machine as the runner, so all API calls go to `127.0.0.1`.
+The vLLMs run on the same machine as the runner, so all API calls go to `127.0.0.1`.
